@@ -2,7 +2,7 @@
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
 [![HA Version](https://img.shields.io/badge/Home%20Assistant-2026.3%2B-blue.svg)](https://www.home-assistant.io/)
-[![Version](https://img.shields.io/badge/version-1.0.0-green)](https://github.com/Najihel/homeassistant_cceg-dechets/releases)
+[![Version](https://img.shields.io/badge/version-1.1.0-green)](https://github.com/Najihel/homeassistant_cceg-dechets/releases)
 
 Intégration Home Assistant pour connaître les **jours de collecte des déchets ménagers et des déchets recyclables** au sein de la **Communauté de Communes Erdre & Gesvres (CCEG)**.
 
@@ -158,16 +158,27 @@ entities:
 L'intégration interroge le **service ArcGIS public de la CCEG** (pas d'authentification requise) :
 
 ```
-https://services3.arcgis.com/lJakwtA2QJJ4gJs4/arcgis/rest/services/CCEG_EPCI_DECHETS_COLLECTE_2025_PAVE_grand_public/FeatureServer/0/query
+https://services3.arcgis.com/lJakwtA2QJJ4gJs4/arcgis/rest/services/CCEG_EPCI_DECHETS_COLLECTE_2025_PAVE_grand_public/FeatureServer
 ```
 
-Chaque polygone de zone contient :
-- **`jourcol`** : jour de collecte (`Lundi` … `Vendredi`)
-- **`sempaire`** / **`semimpaire`** : description du flux collecté selon la parité de la semaine ISO
+- **Layer 1 « Secteurs de collecte »** : zones de collecte. Chaque polygone contient :
+  - **`JourCol`** : jour de collecte (`Lundi` … `Vendredi`)
+  - **`SemPaire`** / **`SemImpaire`** : flux collecté selon la parité de la semaine ISO (« Ordures Ménagères » / « Bacs Jaunes »)
+  - **`SemVerte`** / **`SemRouge`** : libellés « semaine verte » / « semaine rouge » utilisés par la CCEG dans le nouveau plan de collecte (identiques à paire/impaire dans le service actuel, utilisés en secours si `SemPaire`/`SemImpaire` vides)
+  - **`pdf`** : URL du calendrier PDF officiel de la saison en cours
+- **Layer 0 « Communes »** : liste des communes couvertes (code INSEE + nom), utilisée par la sélection manuelle.
 
 La parité de semaine suit la **numérotation ISO 8601** (lundi = premier jour de semaine).
 
+Les géométries sont stockées en **Lambert-93 (EPSG:2154)** ; les requêtes GPS envoient les coordonnées WGS84 telles quelles (`inSR=4326`), le service fait la reprojection.
+
 La mise à jour se fait **une fois par jour**. Les événements du calendrier sont recalculés à chaque mise à jour.
+
+### Couverture du service
+
+Depuis la refonte du service (plan de collecte 2025), **seules les communes du nouveau plan y sont publiées** : Casson, Fay-de-Bretagne, Grandchamp-des-Fontaines, Héric, Les Touches, Notre-Dame-des-Landes, Nort-sur-Erdre, Petit-Mars, Saint-Mars-du-Désert, Sucé-sur-Erdre, Trélivers et Vignoux-de-Bretagne. Les autres communes de la CCEG ne sont (pour l'instant) pas dans le service public.
+
+**Les FID des secteurs ont changé avec la refonte** : les entrées configurées avant la version 1.1.0 peuvent pointer vers un secteur obsolète — si l'intégration affiche « zone introuvable », reconfigurez-la (la sélection est guidée et rapide).
 
 ---
 
@@ -179,9 +190,31 @@ L'intégration Home Assistant **[ecocito-HA-Integration](https://github.com/tapt
 
 ## Limitations connues
 
+- **Couverture partielle** : le service public ne publie pour l'instant que les 12 communes du nouveau plan de collecte (liste ci-dessus). Hors de ces communes, la détection GPS renvoie « aucune zone trouvée ».
 - Le service ArcGIS peut être indisponible ponctuellement (maintenance CCEG)
-- Les zones "Apport volontaire" (déchèteries) ne sont pas gérées
+- Les zones « Apport volontaire » (déchèteries) ne sont pas gérées
 - En cas d'évolution du service CCEG (nouvelle URL, nouveaux champs), mettre à jour `api.py`
+
+---
+
+## Changelog
+
+### 1.1.0
+
+- **Adaptation à la refonte 2025 du service ArcGIS CCEG** (service `CCEG_EPCI_DECHETS_COLLECTE_2025_PAVE_grand_public`) :
+  - zones de collecte basculées sur le layer 1 « Secteurs de collecte » (le layer 0 est désormais « Communes »)
+  - nouveaux noms de champs (`Nom`, `JourCol`, `SemPaire`, `SemImpaire`, `pdf`…)
+  - requêtes GPS en WGS84 directes (`inSR=4326`), plus de conversion locale vers Web Mercator
+  - sélection manuelle des communes via le layer « Communes » (noms complets, codes INSEE)
+  - nouveau champ `pdf` : URL du calendrier officiel de la saison (remplace `url`)
+  - message d'erreur explicite pour les communes hors couverture du nouveau plan
+  - désambiguïsation des secteurs au profil identique (ex. Fay-de-Bretagne) par le FID
+  - erreur de rafraîchissement explicite si un FID configuré n'existe plus (reconfiguration conseillée)
+- Couverture actuelle : 12 communes du plan de collecte 2025 (les autres communes CCEG ne sont pas encore dans le service public)
+
+### 1.0.0
+
+- Première version
 
 ---
 
@@ -194,5 +227,6 @@ Requiert Home Assistant 2026.3 ou supérieur.
 ## Crédits
 
 - **Code** : généré par [Claude.ai](https://claude.ai)
+- **Version 1.1.0** : diagnostic de la refonte du service ArcGIS et adaptation du code, réalisés par AI Factory Iliad
 - **Logo** : [Logo CC Erdre et Gesvres — Wikimedia Commons](https://fr.wikipedia.org/wiki/Fichier:Logo_CC_Erdre_et_Gesvres.png)
 - **Portail** : [Communauté de Communes Erdre & Gesvres (CCEG) -](https://www.cceg.fr/)

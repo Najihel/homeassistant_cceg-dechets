@@ -13,12 +13,26 @@ _LOGGER = logging.getLogger(__name__)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Endpoints ArcGIS (service public, pas de token nécessaire)
+#
+# Depuis la refonte 2025 du service par la CCEG (plan de collecte PAVE),
+# le FeatureServer public est organisé ainsi :
+#   - layer 0 : « Communes » (limites, nom, code INSEE)
+#   - layer 1 : « Secteurs de collecte » (jour de collecte, rotation, PDF)
+#   - layer 2 : « bati » (non utilisé)
+#
+# Les géométries sont stockées en Lambert-93 (EPSG:2154), mais les requêtes
+# spatiales acceptent directement des coordonnées WGS84 (inSR=4326) :
+# c'est le service qui fait la reprojection.
+#
+# À noter : le service ne couvre actuellement que les communes du nouveau
+# plan de collecte (12 communes au lancement).
 # ──────────────────────────────────────────────────────────────────────────────
 _ARCGIS_BASE = (
     "https://services3.arcgis.com/lJakwtA2QJJ4gJs4/arcgis/rest/services"
-    "/CCEG_EPCI_DECHETS_COLLECTE_2025_PAVE_grand_public/FeatureServer/0"
+    "/CCEG_EPCI_DECHETS_COLLECTE_2025_PAVE_grand_public/FeatureServer"
 )
-_QUERY_URL = f"{_ARCGIS_BASE}/query"
+_SECTEURS_URL = f"{_ARCGIS_BASE}/1/query"
+_COMMUNES_URL = f"{_ARCGIS_BASE}/0/query"
 
 _HEADERS = {
     "Referer": "https://experience.arcgis.com/",
@@ -27,8 +41,10 @@ _HEADERS = {
     "Accept": "application/json",
 }
 
-# Tous les champs utiles du layer
-_OUT_FIELDS = "FID,ccodep,codcomm,nom,jourcol,sempaire,semimpaire,paire,impaire,url"
+# Tous les champs utiles du layer « Secteurs de collecte »
+_OUT_FIELDS = (
+    "FID,Ccodep,Codcomm,Nom,JourCol,SemPaire,SemImpaire,SemVerte,SemRouge,pdf"
+)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Mapping jourcol → Python weekday (Monday = 0)
@@ -59,7 +75,7 @@ class CollecteZone:
     jj_semaine: str | None        # "paire" | "impaire" | None
     sempaire: str                 # description semaine paire
     semimpaire: str               # description semaine impaire
-    url_calendrier: str
+    url_calendrier: str           # URL du calendrier PDF (champ « pdf »)
 
     @property
     def is_apport_volontaire(self) -> bool:
@@ -109,8 +125,6 @@ def _str_field(value) -> str:
 
     ArcGIS peut renvoyer None, 0 (entier), "0" (chaîne sentinelle), ou une
     chaîne vide pour les champs textuels non renseignés.
-    Cas observé sur SAINT-MARS-DU-DESERT : sempaire="0", semimpaire="0"
-    alors que paire/impaire contiennent les vraies valeurs textuelles.
     """
     if value is None:
         return ""
@@ -122,31 +136,34 @@ def _str_field(value) -> str:
     return stripped
 
 
+def _field(attrs: dict, name: str):
+    """Récupère un attribut ArcGIS de façon insensible à la casse."""
+    if name in attrs:
+        return attrs[name]
+    target = name.lower()
+    for key, val in attrs.items():
+        if isinstance(key, str) and key.lower() == target:
+            return val
+    return None
+
+
 def _attrs_to_zone(attrs: dict) -> CollecteZone:
     """Convertit un dict d'attributs ArcGIS en CollecteZone."""
     # Log des valeurs brutes pour diagnostiquer les cas imprévus
-    _LOGGER.debug(
-        "ArcGIS raw attrs — FID=%s nom=%r jourcol=%r "
-        "sempaire=%r (type=%s) semimpaire=%r (type=%s) "
-        "paire=%r (type=%s) impaire=%r (type=%s)",
-        attrs.get("FID"),
-        attrs.get("nom"),
-        attrs.get("jourcol"),
-        attrs.get("sempaire"), type(attrs.get("sempaire")).__name__,
-        attrs.get("semimpaire"), type(attrs.get("semimpaire")).__name__,
-        attrs.get("paire"), type(attrs.get("paire")).__name__,
-        attrs.get("impaire"), type(attrs.get("impaire")).__name__,
-    )
+    _LOGGER.debug("ArcGIS raw attrs — %s", attrs)
 
-    jourcol = _str_field(attrs.get("jourcol"))
-    sempaire = _str_field(attrs.get("sempaire"))
-    semimpaire = _str_field(attrs.get("semimpaire"))
+    jourcol = _str_field(_field(attrs, "JourCol"))
+    sempaire = _str_field(_field(attrs, "SemPaire"))
+    semimpaire = _str_field(_field(attrs, "SemImpaire"))
 
-    # Fallback sur paire/impaire si sempaire/semimpaire absents
+    # Fallback : la CCEG a rebaptisé les semaines de rotation « semaine
+    # verte » / « semaine rouge » dans le nouveau service. Si les champs
+    # SemPaire/SemImpaire sont vides, on se rabat sur SemVerte/SemRouge
+    # (observation 2026 : semaine verte = semaine paire, rouge = impaire).
     if not sempaire:
-        sempaire = _str_field(attrs.get("paire"))
+        sempaire = _str_field(_field(attrs, "SemVerte"))
     if not semimpaire:
-        semimpaire = _str_field(attrs.get("impaire"))
+        semimpaire = _str_field(_field(attrs, "SemRouge"))
 
     om_semaine, jj_semaine = _parse_semaine(sempaire, semimpaire)
 
@@ -157,16 +174,16 @@ def _attrs_to_zone(attrs: dict) -> CollecteZone:
 
     return CollecteZone(
         fid=attrs.get("FID", 0),
-        nom=(attrs.get("nom") or "").strip(),
-        ccodep=(attrs.get("ccodep") or "").strip(),
-        codcomm=(attrs.get("codcomm") or "").strip(),
+        nom=_str_field(_field(attrs, "Nom")),
+        ccodep=_str_field(_field(attrs, "Ccodep")),
+        codcomm=_str_field(_field(attrs, "Codcomm")),
         jourcol=jourcol,
         weekday=JOURCOL_WEEKDAY.get(jourcol),
         om_semaine=om_semaine,
         jj_semaine=jj_semaine,
         sempaire=sempaire,
         semimpaire=semimpaire,
-        url_calendrier=(attrs.get("url") or "").strip(),
+        url_calendrier=_str_field(_field(attrs, "pdf")) or _str_field(_field(attrs, "url")),
     )
 
 
@@ -174,7 +191,9 @@ def _attrs_to_zone(attrs: dict) -> CollecteZone:
 # Requêtes ArcGIS
 # ──────────────────────────────────────────────────────────────────────────────
 async def _query(
-    session: aiohttp.ClientSession, params: dict
+    session: aiohttp.ClientSession,
+    params: dict,
+    url: str = _SECTEURS_URL,
 ) -> list[dict]:
     """Effectue une requête query et retourne la liste des attributs."""
     base_params = {
@@ -186,7 +205,7 @@ async def _query(
 
     try:
         async with session.get(
-            _QUERY_URL,
+            url,
             params=base_params,
             headers=_HEADERS,
             timeout=aiohttp.ClientTimeout(total=15),
@@ -213,12 +232,12 @@ async def fetch_zones_by_commune(
     attrs_list = await _query(
         session,
         {
-            "where": f"codcomm='{codcomm}' AND jourcol<>'Apport volontaire'",
-            "orderByFields": "nom ASC",
+            "where": f"Codcomm='{codcomm}' AND JourCol<>'Apport volontaire'",
+            "orderByFields": "Nom ASC",
         },
     )
     if not attrs_list:
-        raise CcegZoneNotFoundError(f"Aucune zone trouvée pour codcomm='{codcomm}'")
+        raise CcegZoneNotFoundError(f"Aucune zone trouvée pour Codcomm='{codcomm}'")
     return [_attrs_to_zone(a) for a in attrs_list]
 
 
@@ -231,29 +250,23 @@ async def fetch_zone_by_gps(
     Retourne la zone de collecte correspondant aux coordonnées GPS.
 
     Utilise une requête spatiale intersects avec le polygone de la zone.
-    Les coordonnées sont converties de WGS84 → Web Mercator (EPSG:3857)
-    car le service utilise ce référentiel.
+    Les coordonnées WGS84 sont envoyées telles quelles avec inSR=4326 :
+    le service ArcGIS fait la reprojection vers le Lambert-93.
     """
-    # Conversion WGS84 → Web Mercator (EPSG:3857)
-    import math
-    x = longitude * 20037508.34 / 180
-    y = math.log(math.tan((90 + latitude) * math.pi / 360)) / (math.pi / 180)
-    y = y * 20037508.34 / 180
-
     attrs_list = await _query(
         session,
         {
-            "geometry": f"{x},{y}",
+            "geometry": f"{longitude},{latitude}",
             "geometryType": "esriGeometryPoint",
             "spatialRel": "esriSpatialRelIntersects",
-            "inSR": "102100",
+            "inSR": "4326",
             "where": "1=1",
         },
     )
     if not attrs_list:
         raise CcegZoneNotFoundError(
             f"Aucune zone trouvée aux coordonnées ({latitude}, {longitude}). "
-            "Êtes-vous bien dans la CCEG Erdre & Gesvres ?"
+            "Le nouveau plan de collecte CCEG ne couvre que certaines communes."
         )
     return _attrs_to_zone(attrs_list[0])
 
@@ -276,58 +289,41 @@ async def fetch_communes(
     session: aiohttp.ClientSession,
 ) -> list[dict]:
     """
-    Retourne la liste des communes CCEG.
+    Retourne la liste des communes couvertes par le service CCEG.
     Chaque entrée : {"nom": str, "codcomm": str}.
+
+    S'appuie sur le layer « Communes » (layer 0) du service, qui fournit
+    le code INSEE (5 chiffres) et le nom complet de chaque commune.
+    Le code commune (codcomm, 6 chiffres) utilisé par le layer des secteurs
+    est le code INSEE avec le numéro communal complété à 4 chiffres :
+    44027 (Casson) → 440027.
     """
-    try:
-        async with session.get(
-            _QUERY_URL,
-            params={
-                "f": "json",
-                "where": "jourcol<>'Apport volontaire'",
-                "outFields": "codcomm,nom",
-                "returnGeometry": "false",
-                "returnDistinctValues": "true",
-                "orderByFields": "codcomm ASC",
-                "resultRecordCount": "200",
-                "groupByFieldsForStatistics": "codcomm",
-            },
-            headers=_HEADERS,
-            timeout=aiohttp.ClientTimeout(total=15),
-        ) as resp:
-            resp.raise_for_status()
-            data = await resp.json(content_type=None)
-    except aiohttp.ClientError as err:
-        raise CcegApiError(f"Erreur réseau : {err}") from err
+    attrs_list = await _query(
+        session,
+        {
+            "where": "1=1",
+            "outFields": "insee,nom_compl,commune",
+            "orderByFields": "nom_compl ASC",
+        },
+        url=_COMMUNES_URL,
+    )
 
-    # Extraire les codcomm uniques + un nom de référence (premier nom de zone)
-    seen: dict[str, str] = {}
-    for feat in data.get("features", []):
-        a = feat["attributes"]
-        codcomm = (a.get("codcomm") or "").strip()
-        nom = (a.get("nom") or "").strip()
-        if codcomm and codcomm not in seen:
-            # Le nom de zone inclut souvent le nom de la commune
-            # On prend le préfixe avant le premier tiret ou espace
-            commune_nom = _extract_commune_name(nom, codcomm)
-            seen[codcomm] = commune_nom
+    communes: list[dict] = []
+    seen: set[str] = set()
+    for a in attrs_list:
+        insee = _str_field(a.get("insee"))
+        if len(insee) < 5 or insee in seen:
+            continue
+        seen.add(insee)
+        nom = _str_field(a.get("nom_compl")) or _str_field(a.get("commune"))
+        if not nom:
+            continue
+        communes.append({
+            "nom": nom,
+            "codcomm": f"{insee[:2]}{insee[2:].zfill(4)}",
+        })
 
-    return [
-        {"nom": nom, "codcomm": codcomm}
-        for codcomm, nom in sorted(seen.items(), key=lambda x: x[1])
-    ]
-
-
-def _extract_commune_name(zone_nom: str, codcomm: str) -> str:
-    """
-    Tente d'extraire le nom de la commune depuis le nom de la zone.
-    Ex: "CARQUEFOU - Nord" → "CARQUEFOU"
-    Ex: "GRANDCHAMP-DES-FONTAINES" → "GRANDCHAMP-DES-FONTAINES"
-    """
-    for sep in [" - ", " – ", " / "]:
-        if sep in zone_nom:
-            return zone_nom.split(sep)[0].strip()
-    return zone_nom.strip()
+    return sorted(communes, key=lambda c: c["nom"])
 
 
 # ──────────────────────────────────────────────────────────────────────────────

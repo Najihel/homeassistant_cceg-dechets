@@ -238,7 +238,10 @@ class CcegDechetsConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "api_error"
 
         options = [
-            SelectOptionDict(value=str(z.fid), label=self._zone_label(z))
+            SelectOptionDict(
+                value=str(z.fid),
+                label=self._zone_label(z, with_fid=self._has_duplicate_labels()),
+            )
             for z in self._zones
         ]
         schema = vol.Schema(
@@ -312,14 +315,19 @@ class CcegDechetsConfigFlow(ConfigFlow, domain=DOMAIN):
     # ──────────────────────────────────────────────────────────────────────────
     # Helpers
     # ──────────────────────────────────────────────────────────────────────────
-    @staticmethod
-    def _zone_label(zone: CollecteZone) -> str:
+    def _has_duplicate_labels(self) -> bool:
+        """True si deux zones de la commune produisent un label identique."""
+        labels = [self._zone_label(z) for z in self._zones]
+        return len(labels) != len(set(labels))
+
+    def _zone_label(self, zone: CollecteZone, with_fid: bool = False) -> str:
         """
         Construit un label discriminant pour le sélecteur de zones.
 
         Quand plusieurs zones d'une même commune ont le même nom et le même
-        jourcol (cas réel observé sur SAINT-MARS-DU-DESERT), on différencie
-        via la rotation OM/recyclables et en dernier recours via le FID.
+        jourcol, on différencie via la rotation OM/recyclables, et par le FID
+        si les labels restent identiques (cas réel : deux secteurs au profil
+        strictement identique sur FAY DE BRETAGNE).
         """
         label = zone.nom or f"Zone {zone.fid}"
 
@@ -333,8 +341,9 @@ class CcegDechetsConfigFlow(ConfigFlow, domain=DOMAIN):
             label += f"  (sem. paire : {zone.sempaire[:50]})"
         elif zone.semimpaire:
             label += f"  (sem. impaire : {zone.semimpaire[:50]})"
-        else:
-            # Dernier recours : FID pour distinguer des zones sans description
+
+        # Désambiguïsation par FID quand les labels se chevauchent
+        if with_fid:
             label += f"  [zone #{zone.fid}]"
 
         return label

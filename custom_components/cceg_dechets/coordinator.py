@@ -11,6 +11,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import (
     CcegApiError,
+    CcegZoneNotFoundError,
     CollecteZone,
     fetch_zone_by_fid,
     fetch_zone_by_gps,
@@ -56,6 +57,11 @@ class CcegDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         """Récupère la zone et calcule les prochaines dates de collecte."""
         try:
             zone = await self._fetch_zone()
+        except CcegZoneNotFoundError as err:
+            raise UpdateFailed(
+                f"{err} — le plan de collecte CCEG a changé, "
+                "veuillez reconfigurer cette intégration."
+            ) from err
         except CcegApiError as err:
             raise UpdateFailed(str(err)) from err
 

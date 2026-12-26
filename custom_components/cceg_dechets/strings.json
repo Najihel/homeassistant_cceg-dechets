@@ -39,8 +39,8 @@
     "error": {
       "api_error": "Impossible de contacter le service ArcGIS CCEG. Vérifiez votre connexion Internet.",
       "no_home_zone": "La zone `zone.home` est introuvable ou ne contient pas de coordonnées GPS. Vérifiez la configuration de votre domicile dans Home Assistant.",
-      "gps_zone_not_found": "Aucune zone CCEG trouvée à votre position. Êtes-vous bien dans la Communauté de Communes Erdre & Gesvres ?",
-      "zone_not_found": "Aucune zone de collecte trouvée pour cette commune."
+      "gps_zone_not_found": "Aucune zone de collecte trouvée à votre position. Le nouveau service CCEG ne couvre (pour l'instant) que les communes du plan de collecte 2025 : Casson, Fay-de-Bretagne, Grandchamp-des-Fontaines, Héric, Les Touches, Notre-Dame-des-Landes, Nort-sur-Erdre, Petit-Mars, Saint-Mars-du-Désert, Sucé-sur-Erdre, Trélivers et Vignoux-de-Bretagne.",
+      "zone_not_found": "Aucune zone de collecte trouvée pour cette commune dans le service CCEG."
     },
     "abort": {
       "already_configured": "Cette zone de collecte est déjà configurée."
